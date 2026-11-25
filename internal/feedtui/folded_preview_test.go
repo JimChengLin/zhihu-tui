@@ -113,7 +113,7 @@ func TestFoldedPreviewLabelsContentAuthorRoles(t *testing.T) {
 	}
 }
 
-func TestFoldedPreviewOmitsLinkCardMetadata(t *testing.T) {
+func TestFoldedPinPreviewOmitsLinkCards(t *testing.T) {
 	answer := map[string]any{
 		"type":              "link_card",
 		"data_content_type": "ANSWER",
@@ -143,30 +143,31 @@ func TestFoldedPreviewOmitsLinkCardMetadata(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		body string
-		want string
 	}{
-		{"answer", formatLinkCard(answer), "回答标题 回答正文"},
-		{"nested", formatLinkCard(nested), "内层想法 想法正文 回答标题 回答正文"},
+		{"answer", formatLinkCard(answer)},
+		{"nested", formatLinkCard(nested)},
 		{
 			"legacy",
 			linkCardTitleMarker + "回答标题\n" + linkCardExcerptMarker + "回答正文\n" + linkCardMetadataMarker + "引用答主  ·  赞同 77  ·  评论 8  ·  回答",
-			"回答标题 回答正文",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			item := feedItem{
-				kind:  "pin",
-				title: "外层想法",
-				body:  "外层正文\n" + test.body,
-				stats: "赞同 321  ·  评论 12",
+				kind:   "pin",
+				title:  "外层想法",
+				author: "作者",
+				action: "作者 发布了想法",
+				body:   "外层正文\n" + test.body + "\n后续正文",
+				stats:  "赞同 321  ·  评论 12",
 			}
-			want := "外层正文 " + test.want
+			const want = "外层正文 后续正文"
 			if got := foldedItemExcerpt(item); got != want {
 				t.Fatalf("folded excerpt=%q, want %q", got, want)
 			}
 			preview := strings.Join(styledLineTexts(layoutFoldedGroupPreview([]feedItem{item}, 200)), "\n")
-			if !strings.Contains(preview, want) || strings.Contains(preview, "赞同") || strings.Contains(preview, "评论") {
-				t.Fatalf("folded preview includes statistics or loses content: %q", preview)
+			wantPreview := item.title + "\n" + item.action + "\n" + want
+			if preview != wantPreview {
+				t.Fatalf("folded preview=%q, want %q", preview, wantPreview)
 			}
 			body := visibleLinkCardTree(layoutBodyLines(test.body, 200))
 			if !strings.Contains(body, "引用答主") || !strings.Contains(body, "赞同 77") || !strings.Contains(body, "评论 8") {
@@ -177,13 +178,75 @@ func TestFoldedPreviewOmitsLinkCardMetadata(t *testing.T) {
 }
 
 func TestFoldedPreviewPreservesStatWordsInBody(t *testing.T) {
-	item := feedItem{
-		kind:  "pin",
-		title: "想法",
-		body:  "正文提到赞同 77 和评论 8。\n" + linkCardExcerptMarker + "引用正文也提到赞同 77。",
+	for _, test := range []struct {
+		kind string
+		want string
+	}{
+		{"pin", "正文提到赞同 77 和评论 8。"},
+		{"answer", "正文提到赞同 77 和评论 8。 引用正文也提到赞同 77。"},
+		{"article", "正文提到赞同 77 和评论 8。 引用正文也提到赞同 77。"},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			item := feedItem{
+				kind:  test.kind,
+				title: "标题",
+				body:  "正文提到赞同 77 和评论 8。\n" + linkCardExcerptMarker + "引用正文也提到赞同 77。",
+			}
+			if got := foldedItemExcerpt(item); got != test.want {
+				t.Fatalf("folded excerpt=%q, want %q", got, test.want)
+			}
+		})
 	}
-	const want = "正文提到赞同 77 和评论 8。 引用正文也提到赞同 77。"
-	if got := foldedItemExcerpt(item); got != want {
-		t.Fatalf("folded excerpt=%q, want %q", got, want)
+}
+
+func TestFoldedPinPreviewDoesNotUseReferenceAsOwnExcerpt(t *testing.T) {
+	const ownText = "kimi 的模型是最大的，本来就最吃算力啊[飙泪笑][飙泪笑]"
+	for _, test := range []struct {
+		name string
+		text string
+	}{
+		{"single paragraph", "<p>" + ownText + "</p>"},
+		{"title only", ownText + "<br><p></p>"},
+		{"reference only", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item, ok := parseFeedItem(map[string]any{
+				"action_text": "从不毒舌可达鸭发布了想法",
+				"target": map[string]any{
+					"id":     "outer-pin",
+					"type":   "pin",
+					"author": map[string]any{"name": "从不毒舌可达鸭"},
+					"content": []any{
+						map[string]any{"type": "text", "content": test.text},
+						map[string]any{
+							"type":              "link_card",
+							"data_content_type": "ANSWER",
+							"data_content_id":   "answer-1",
+							"card_detail": map[string]any{
+								"question": map[string]any{"title": "DeepSeek是要抛弃免费用户了吗？"},
+								"excerpt":  "本以为ai文爱组人数很少。结果，这个一出来，kimi服务器爆了。",
+							},
+						},
+					},
+				},
+			})
+			if !ok {
+				t.Fatal("parseFeedItem returned false")
+			}
+			if test.text != "" && item.title != ownText {
+				t.Fatalf("pin title=%q, want own text %q", item.title, ownText)
+			}
+			if got := foldedItemExcerpt(item); got != "" {
+				t.Fatalf("folded excerpt=%q, want no excerpt after own title", got)
+			}
+			lines := layoutFoldedGroupPreview([]feedItem{item}, 200)
+			if len(lines) != 2 || lines[0].text != item.title || lines[1].text != item.action {
+				t.Fatalf("folded preview=%#v, want only title and activity", lines)
+			}
+			fullBody := visibleLinkCardTree(layoutBodyLines(item.body, 200))
+			if !strings.Contains(fullBody, "DeepSeek是要抛弃免费用户了吗？") || !strings.Contains(fullBody, "本以为ai文爱组人数很少") {
+				t.Fatalf("full body lost the reference: %q", fullBody)
+			}
+		})
 	}
 }

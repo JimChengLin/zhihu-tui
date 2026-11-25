@@ -979,6 +979,9 @@ func foldedItemExcerpt(item feedItem) string {
 			continue
 		}
 		if _, text, _, ok := splitLinkCardLine(sourceLine); ok {
+			if item.kind == "pin" {
+				continue
+			}
 			sourceLine = text
 		}
 		text := compactLine(blockMarkerReplacer.Replace(stripInlineLinkMarkers(sourceLine)))
