@@ -113,7 +113,7 @@ func TestFoldedPreviewLabelsContentAuthorRoles(t *testing.T) {
 	}
 }
 
-func TestFoldedPinPreviewOmitsLinkCards(t *testing.T) {
+func TestFoldedPinPreviewReplacesReferencesWithPlaceholder(t *testing.T) {
 	answer := map[string]any{
 		"type":              "link_card",
 		"data_content_type": "ANSWER",
@@ -146,6 +146,7 @@ func TestFoldedPinPreviewOmitsLinkCards(t *testing.T) {
 	}{
 		{"answer", formatLinkCard(answer)},
 		{"nested", formatLinkCard(nested)},
+		{"multiple", formatLinkCardForest([]map[string]any{answer, nested})},
 		{
 			"legacy",
 			linkCardTitleMarker + "回答标题\n" + linkCardExcerptMarker + "回答正文\n" + linkCardMetadataMarker + "引用答主  ·  赞同 77  ·  评论 8  ·  回答",
@@ -164,10 +165,20 @@ func TestFoldedPinPreviewOmitsLinkCards(t *testing.T) {
 			if got := foldedItemExcerpt(item); got != want {
 				t.Fatalf("folded excerpt=%q, want %q", got, want)
 			}
-			preview := strings.Join(styledLineTexts(layoutFoldedGroupPreview([]feedItem{item}, 200)), "\n")
-			wantPreview := item.title + "\n" + item.action + "\n" + want
-			if preview != wantPreview {
-				t.Fatalf("folded preview=%q, want %q", preview, wantPreview)
+			wantPreview := item.title + "\n" + item.action + "\n" + want + "\n[引用]"
+			for _, width := range []int{40, 100, 200} {
+				lines := layoutFoldedGroupPreview([]feedItem{item}, width)
+				if preview := visibleLinkCardTree(lines); preview != wantPreview {
+					t.Fatalf("width=%d folded preview=%q, want one reference placeholder %q", width, preview, wantPreview)
+				}
+				if line := lines[len(lines)-1]; line.style != ansiDim {
+					t.Fatalf("reference placeholder is not dim: %#v", line)
+				}
+				for _, line := range lines {
+					if text := styledLineText(line); stringCellWidth(text) > width {
+						t.Fatalf("width=%d preview line overflows: %q", width, text)
+					}
+				}
 			}
 			body := visibleLinkCardTree(layoutBodyLines(test.body, 200))
 			if !strings.Contains(body, "引用答主") || !strings.Contains(body, "赞同 77") || !strings.Contains(body, "评论 8") {
@@ -240,8 +251,12 @@ func TestFoldedPinPreviewDoesNotUseReferenceAsOwnExcerpt(t *testing.T) {
 				t.Fatalf("folded excerpt=%q, want no excerpt after own title", got)
 			}
 			lines := layoutFoldedGroupPreview([]feedItem{item}, 200)
-			if len(lines) != 2 || lines[0].text != item.title || lines[1].text != item.action {
-				t.Fatalf("folded preview=%#v, want only title and activity", lines)
+			want := item.action + "\n[引用]"
+			if test.text != "" {
+				want = item.title + "\n" + want
+			}
+			if got := visibleLinkCardTree(lines); got != want {
+				t.Fatalf("folded preview=%q, want own text and a reference placeholder %q", got, want)
 			}
 			fullBody := visibleLinkCardTree(layoutBodyLines(item.body, 200))
 			if !strings.Contains(fullBody, "DeepSeek是要抛弃免费用户了吗？") || !strings.Contains(fullBody, "本以为ai文爱组人数很少") {

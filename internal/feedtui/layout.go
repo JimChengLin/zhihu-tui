@@ -901,32 +901,43 @@ func layoutFoldedGroupPreview(children []feedItem, width int) []styledLine {
 				lines = append(lines, styledLine{})
 			}
 		}
-		titleLines := wrapText(child.title, width)
-		if len(titleLines) > 2 {
-			titleLines = titleLines[:2]
-			titleLines[1] = truncateCells(strings.TrimSuffix(titleLines[1], "…")+"…", width)
+		title := child.title
+		if child.kind == "pin" && child.pinTitle == "" {
+			if _, _, _, reference := splitLinkCardLine(firstParagraph(child.body)); reference {
+				title = ""
+			}
 		}
-		for _, titleLine := range titleLines {
-			lines = append(lines, styledLine{text: titleLine, style: ansiBlue})
+		if title != "" {
+			titleLines := wrapText(title, width)
+			if len(titleLines) > 2 {
+				titleLines = titleLines[:2]
+				titleLines[1] = truncateCells(strings.TrimSuffix(titleLines[1], "…")+"…", width)
+			}
+			for _, titleLine := range titleLines {
+				lines = append(lines, styledLine{text: titleLine, style: ansiBlue})
+			}
 		}
 		meta := foldedItemEventLabel(child)
 		lines = append(lines, styledLine{text: truncateCells(meta, width), style: ansiDim})
 
 		excerpt := foldedItemExcerpt(child)
-		if excerpt == "" {
-			continue
+		if excerpt != "" {
+			excerptLines := wrapText(excerpt, width)
+			if len(excerptLines) > 2 {
+				excerptLines = excerptLines[:2]
+				excerptLines[1] = truncateCells(strings.TrimSuffix(excerptLines[1], "…")+"…", width)
+			}
+			for _, excerptLine := range excerptLines {
+				lines = append(lines, styledLine{text: excerptLine})
+			}
 		}
-		excerptLines := wrapText(excerpt, width)
-		truncated := len(excerptLines) > 2
-		if len(excerptLines) > 2 {
-			excerptLines = excerptLines[:2]
-		}
-		if truncated {
-			last := len(excerptLines) - 1
-			excerptLines[last] = truncateCells(strings.TrimSuffix(excerptLines[last], "…")+"…", width)
-		}
-		for _, excerptLine := range excerptLines {
-			lines = append(lines, styledLine{text: excerptLine})
+		if child.kind == "pin" {
+			for _, sourceLine := range strings.Split(child.body, "\n") {
+				if _, _, _, ok := splitLinkCardLine(sourceLine); ok {
+					lines = append(lines, styledLine{text: truncateCells("[引用]", width), style: ansiDim})
+					break
+				}
+			}
 		}
 	}
 	return lines
