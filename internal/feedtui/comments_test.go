@@ -735,7 +735,8 @@ func TestCommentChildrenLoadOutsidePaginationPath(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	model := &app{
-		source: source,
+		source:           source,
+		commentRelations: map[string]commentRelation{"bob": {known: true, isFollowing: true}},
 		comments: map[string]*commentState{
 			"answer:42": {
 				items:            []feedComment{{id: "100", author: "Alice", content: "根评论", childComments: 1}},
@@ -763,6 +764,9 @@ func TestCommentChildrenLoadOutsidePaginationPath(t *testing.T) {
 	}
 	if len(state.items[0].children) != 1 || state.items[0].children[0].content != "子评论" {
 		t.Fatalf("child comments were not applied: %#v", state.items[0])
+	}
+	if !state.items[0].children[0].isFollowing {
+		t.Fatal("child comment lost the cached relationship")
 	}
 }
 

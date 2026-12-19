@@ -104,6 +104,7 @@ func (model *app) applyCommentFetch(result commentFetchResult) {
 		return
 	}
 	page := parseComments(asSlice(result.response["data"]))
+	applyCommentRelations(page, model.commentRelations)
 	if result.append {
 		state.items = appendUniqueComments(state.items, page)
 	} else {
@@ -265,6 +266,7 @@ func (model *app) applyCommentChildFetch(result commentChildFetchResult) {
 		model.commentChildComplete[key] = struct{}{}
 		for index := range state.items {
 			if state.items[index].id == rootID {
+				applyCommentRelations(children, model.commentRelations)
 				state.items[index].children = children
 				break
 			}
@@ -344,7 +346,6 @@ func (model *app) startCommentRelationshipFetch(ctx context.Context, stateKey st
 	if model.commentRelationFetches == nil {
 		model.commentRelationFetches = make(chan commentRelationFetchResult, 1)
 	}
-	applyCommentRelations(state.items, model.commentRelations)
 	var tokens []string
 	for _, token := range commentTokens(state.items) {
 		if _, cached := model.commentRelations[token]; cached {

@@ -85,6 +85,32 @@ func TestReenterCommentsRefreshesFirstPageAndKeepsCachedItemsReadable(t *testing
 	}
 }
 
+func TestCommentRefreshShowsCachedRelationshipOnFirstRender(t *testing.T) {
+	const key = "answer:42"
+	state := &commentState{
+		items:      []feedComment{{id: "1", author: "Alice", authorToken: "alice", content: "旧评论", isFollowed: true}},
+		loaded:     true,
+		refreshing: true,
+		loading:    true,
+	}
+	model := &app{
+		comments:         map[string]*commentState{key: state},
+		commentRelations: map[string]commentRelation{"alice": {known: true, isFollowed: true}},
+	}
+	model.applyCommentFetch(commentFetchResult{key: key, response: map[string]any{
+		"data": []any{map[string]any{
+			"id":      "1",
+			"author":  map[string]any{"name": "Alice", "url_token": "alice"},
+			"content": "新评论",
+		}},
+	}})
+
+	view, _ := formatCommentView(feedItem{}, state, 0, 80)
+	if !strings.Contains(view, "Alice（关注我）") || !strings.Contains(view, "新评论") {
+		t.Fatalf("first render after refresh lost the cached relationship: %q", view)
+	}
+}
+
 func TestReenterCommentsCollapsesCachedRepliesBeforeRefreshCompletes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
