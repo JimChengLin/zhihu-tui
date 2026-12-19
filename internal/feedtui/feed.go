@@ -121,21 +121,16 @@ func parseFeedItems(data []any) []feedItem {
 			groupedItems = append(groupedItems, grouped)
 		}
 		if len(groupedItems) > 0 {
-			items = append(items, foldedGroupItem(activity, groupedItems))
+			items = append(items, foldedGroupItem(toString(activity["id"]), groupedItems))
 		}
 	}
 	return items
 }
 
-func foldedGroupItem(raw map[string]any, children []feedItem) feedItem {
-	key := stableFoldedGroupKey(toString(raw["id"]))
+func foldedGroupItem(rawID string, children []feedItem) feedItem {
+	key := stableFoldedGroupKey(rawID)
 	if key == "" {
 		key = "folded:" + children[0].key
-	}
-	title := plainText(toString(raw["group_text"]))
-	title = strings.ReplaceAll(title, "{LIST_COUNT}", strconv.Itoa(len(children)))
-	if title == "" {
-		title = fmt.Sprintf("还有 %d 条动态被知乎收起", len(children))
 	}
 	for index := range children {
 		children[index].foldedParent = key
@@ -143,7 +138,6 @@ func foldedGroupItem(raw map[string]any, children []feedItem) feedItem {
 	return feedItem{
 		key:         key,
 		kind:        "folded_group",
-		title:       title,
 		foldedItems: children,
 	}
 }
@@ -215,7 +209,8 @@ func parseFeedItem(raw map[string]any) (feedItem, bool) {
 	if action == "" {
 		action = typeLabel(kind)
 	}
-	voteActors, voteAction := feedVoteAction(raw, action, kind)
+	_, actionLabel := splitFeedAction(action)
+	voteActors, voteAction := feedVoteAction(raw, actionLabel, kind)
 	if len(voteActors) > 0 {
 		action = voteActors[len(voteActors)-1].name + " " + voteAction
 	}
@@ -225,8 +220,8 @@ func parseFeedItem(raw map[string]any) (feedItem, bool) {
 	updatedAt := toInt64(firstNonEmptyAny(target["updated_time"], target["updated"], 0))
 	url := feedItemURL(kind, id, toString(question["id"]), toString(target["url"]))
 	key := kind + ":" + id
-	if actionIdentity := feedActionLabel(action); actionIdentity != "" {
-		key += ":" + actionIdentity
+	if actionLabel != "" {
+		key += ":" + actionLabel
 	}
 	if key == ":" {
 		key = strings.TrimSpace(toString(raw["id"]))
@@ -1049,17 +1044,19 @@ func normalizeAction(value string) string {
 	return value
 }
 
-func feedActionLabel(action string) string {
+func splitFeedAction(action string) (actor, label string) {
 	for _, label := range feedActionLabels {
-		if action == label || strings.HasSuffix(action, " "+label) {
-			return label
+		if action == label {
+			return "", label
+		}
+		if actor, ok := strings.CutSuffix(action, " "+label); ok {
+			return actor, label
 		}
 	}
-	return ""
+	return "", ""
 }
 
-func feedVoteAction(raw map[string]any, action, kind string) ([]voteActor, string) {
-	label := feedActionLabel(action)
+func feedVoteAction(raw map[string]any, label, kind string) ([]voteActor, string) {
 	switch {
 	case kind == "answer" && label == "赞同了回答":
 	case kind == "pin" && label == "赞同了想法":

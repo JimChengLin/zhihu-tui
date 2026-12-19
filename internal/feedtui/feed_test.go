@@ -977,19 +977,21 @@ func TestParseFeedItemsExpandsServerFoldedGroup(t *testing.T) {
 
 	model := &app{items: items, height: 20}
 	sidebar := renderSidebar(model, 48)
-	if !strings.Contains(sidebar[6].text, "▸ 还有 2 个动态被收起") || !strings.Contains(sidebar[7].text, "e/Enter 展开") {
+	if sidebar[6].text != "  ▸ 2 条动态" || !strings.Contains(sidebar[7].text, "e/Enter 展开") {
 		t.Fatalf("collapsed group has no disclosure control: %#v %#v", sidebar[6], sidebar[7])
 	}
 	model.index = 1
 	model.width = 100
 	groupLines, _ := renderSingleApp(model)
 	groupPreview := strings.Join(styledLineTexts(groupLines), "\n")
-	if !strings.Contains(groupPreview, "同一个问题") || !strings.Contains(groupPreview, "另一位用户 赞同了 匿名用户 的回答") || !strings.Contains(groupPreview, "正文") {
-		t.Fatalf("collapsed group has no useful content preview: %q", groupPreview)
+	for _, want := range []string{"▸ 2 条动态", "同一个问题", "另一位用户 赞同了 匿名用户 的回答", "正文"} {
+		if !strings.Contains(groupPreview, want) {
+			t.Fatalf("collapsed group preview missing %q: %q", want, groupPreview)
+		}
 	}
 	titleColumn, excerptColumn := -1, -1
 	for _, line := range groupLines {
-		if strings.Contains(line.text, "还有 2 个动态被收起") && line.style != ansiDim {
+		if strings.Contains(line.text, "▸ 2 条动态") && line.style != ansiDim {
 			t.Fatalf("folded group title style=%q, want neutral dim text", line.style)
 		}
 		if strings.Contains(line.text, "同一个问题") && line.style != ansiBlue {
@@ -1013,7 +1015,8 @@ func TestParseFeedItemsExpandsServerFoldedGroup(t *testing.T) {
 		t.Fatalf("group did not expand: %#v", model.items)
 	}
 	sidebar = renderSidebar(model, 48)
-	if !strings.Contains(sidebar[6].text, "▾ 还有 2 个动态被收起") || sidebar[9].text != "      同一个问题" || sidebar[10].text != "      另一位用户 赞同了回答" {
+	if sidebar[6].text != "› ▾ 2 条动态" || !strings.Contains(sidebar[7].text, "e/Enter 收起") ||
+		sidebar[9].text != "      同一个问题" || sidebar[10].text != "      另一位用户 赞同了回答" {
 		t.Fatalf("expanded group or child is not identified: %#v", sidebar)
 	}
 	model.index = 2
@@ -1025,6 +1028,46 @@ func TestParseFeedItemsExpandsServerFoldedGroup(t *testing.T) {
 	}
 	if !model.toggleFoldedGroup() || len(model.items) != 2 || model.index != 1 || model.items[1].groupOpen {
 		t.Fatalf("group did not collapse from its child: index=%d items=%#v", model.index, model.items)
+	}
+}
+
+func TestFoldedGroupTitleTracksDisplayedActorsAfterRefresh(t *testing.T) {
+	vote := func(id, name string) map[string]any {
+		raw := feedTestRaw(id, "问题"+id)
+		raw["action_text"] = name + "赞同了回答"
+		raw["actors"] = []any{map[string]any{"id": name, "name": name}}
+		return raw
+	}
+	group := map[string]any{
+		"id":         "group",
+		"group_text": "还有 {LIST_COUNT} 个 用户甲 的动态被收起",
+		"list":       []any{vote("1", "用户甲"), vote("2", "用户甲")},
+	}
+	model := &app{items: parseFeedItems([]any{group}), width: 100, height: 24}
+	if got := renderSidebar(model, 44)[3].text; got != "› ▸ 2 条动态 · 用户甲" {
+		t.Errorf("initial group title = %q", got)
+	}
+
+	model.captureRefreshBoundary()
+	model.applyFetch(fetchResult{reset: true, response: map[string]any{
+		"data": []any{vote("1", "用户乙"), vote("2", "用户乙")},
+	}})
+	if !model.toggleFoldedGroup() {
+		t.Fatal("refreshed group did not expand")
+	}
+	sidebar := renderSidebar(model, 44)
+	const want = "▾ 2 条动态 · 用户乙"
+	if got := sidebar[3].text; got != "› "+want {
+		t.Errorf("expanded group title = %q, want %q", got, "› "+want)
+	}
+	for _, row := range []int{7, 10} {
+		if got := strings.TrimSpace(sidebar[row].text); got != "用户乙 赞同了回答" {
+			t.Errorf("expanded child action = %q", got)
+		}
+	}
+	lines, _ := renderSingleApp(model)
+	if preview := strings.Join(styledLineTexts(lines), "\n"); !strings.Contains(preview, want) || strings.Contains(preview, "被收起") {
+		t.Errorf("expanded preview has a stale title: %q", preview)
 	}
 }
 

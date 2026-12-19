@@ -92,11 +92,7 @@ func renderSingleApp(model *app) ([]styledLine, layoutMetrics) {
 		title = item.pinTitle
 	}
 	if len(item.foldedItems) > 0 {
-		if item.groupOpen {
-			title = "▾ " + title
-		} else {
-			title = "▸ " + title
-		}
+		title = foldedGroupTitle(item)
 	}
 	if item.kind != "pin" || item.body == "" || item.pinTitle != "" {
 		titleLines := wrapText(title, contentWidth)
@@ -893,6 +889,24 @@ func commentLineIDs(lines []styledLine) []string {
 	return ids
 }
 
+func foldedGroupTitle(group feedItem) string {
+	arrow := "▸"
+	if group.groupOpen {
+		arrow = "▾"
+	}
+	title := fmt.Sprintf("%s %d 条动态", arrow, len(group.foldedItems))
+	actor, _ := splitFeedAction(group.foldedItems[0].action)
+	if actor == "" {
+		return title
+	}
+	for _, child := range group.foldedItems[1:] {
+		if name, _ := splitFeedAction(child.action); name != actor {
+			return title
+		}
+	}
+	return title + " · " + actor
+}
+
 func layoutFoldedGroupPreview(children []feedItem, width int) []styledLine {
 	lines := make([]styledLine, 0, len(children)*5)
 	for index, child := range children {
@@ -1108,27 +1122,18 @@ func renderSidebar(model *app, width int) []styledLine {
 				style = ansiBold + ansiCyan
 			}
 		}
-		titlePrefix := ""
-		if len(item.foldedItems) > 0 {
-			if item.groupOpen {
-				titlePrefix = "▾ "
-			} else {
-				titlePrefix = "▸ "
-			}
-		} else if item.foldedParent != "" {
-			titlePrefix = hierarchyIndent
-		}
-		titleWidth := maxInt(1, width-stringCellWidth(marker)-1)
-		title := truncateCells(titlePrefix+item.title, titleWidth)
-		lines[row] = styledLine{text: marker + title, style: style}
+		title := hierarchyIndent + item.title
 		summary := firstNonEmpty(item.action, item.author, typeLabel(item.kind))
 		if len(item.foldedItems) > 0 {
+			title = foldedGroupTitle(item)
 			if item.groupOpen {
 				summary = "e/Enter 收起"
 			} else {
 				summary = "e/Enter 展开"
 			}
 		}
+		titleWidth := maxInt(1, width-stringCellWidth(marker)-1)
+		lines[row] = styledLine{text: marker + truncateCells(title, titleWidth), style: style}
 		lines[row+1] = styledLine{text: summaryPrefix + truncateCells(summary, maxInt(1, width-stringCellWidth(summaryPrefix)-1)), style: summaryStyle}
 		row += 3
 	}

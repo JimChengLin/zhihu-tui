@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -17,7 +16,6 @@ import (
 const feedPageSize = 10
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-var foldedGroupCountPattern = regexp.MustCompile(`^(还有\s*)\d+`)
 
 type pageAnchorReadSide uint8
 

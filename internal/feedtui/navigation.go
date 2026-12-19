@@ -3,8 +3,6 @@ package feedtui
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -167,7 +165,6 @@ func takeUnrepresentedFeedLeaves(item feedItem, represented map[string]struct{})
 	}
 	item.foldedItems = children
 	item.groupOpen = false
-	item.title = updateFoldedGroupCount(item.title, len(children))
 	return item, leaves, true
 }
 
@@ -195,7 +192,6 @@ func insertOrMergeFeedGroup(items []feedItem, item feedItem, index int) []feedIt
 			continue
 		}
 		items[index].foldedItems = append(items[index].foldedItems, item.foldedItems...)
-		items[index].title = updateFoldedGroupCount(items[index].title, len(items[index].foldedItems))
 		return items
 	}
 	return insertFeedItem(items, item, index)
@@ -207,12 +203,6 @@ func insertFeedItem(items []feedItem, item feedItem, index int) []feedItem {
 	copy(items[index+1:], items[index:])
 	items[index] = item
 	return items
-}
-
-func updateFoldedGroupCount(title string, count int) string {
-	return foldedGroupCountPattern.ReplaceAllStringFunc(title, func(match string) string {
-		return strings.TrimRight(match, "0123456789") + strconv.Itoa(count)
-	})
 }
 
 func (model *app) toggleFoldedGroup() bool {
