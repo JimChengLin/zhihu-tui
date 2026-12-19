@@ -1071,6 +1071,34 @@ func TestFoldedGroupTitleTracksDisplayedActorsAfterRefresh(t *testing.T) {
 	}
 }
 
+func TestPrefetchExtendsExpandedGroupWithoutMovingSelection(t *testing.T) {
+	first := feedTestRaw("1", "问题一")
+	second := feedTestRaw("2", "问题二")
+	group := func(children ...any) map[string]any {
+		return map[string]any{"id": "group", "list": children}
+	}
+	model := &app{height: 26, items: parseFeedItems([]any{
+		group(first, second), feedTestRaw("tail", "组后动态"),
+	})}
+	model.toggleFoldedGroup()
+	model.index = len(model.items) - 1
+	model.applyFetch(fetchResult{response: map[string]any{
+		"data": []any{group(second, feedTestRaw("3", "问题三"), feedTestRaw("4", "问题四"))},
+	}})
+
+	sidebar := renderSidebar(model, 44)
+	if sidebar[3].text != "  ▾ 4 条动态" || sidebar[12].text != "      问题三" || sidebar[15].text != "      问题四" {
+		t.Fatalf("prefetched rows do not match group title: %q", styledLineTexts(sidebar))
+	}
+	if got := model.items[model.index].title; got != "组后动态" {
+		t.Fatalf("selection moved to %q after extending the group", got)
+	}
+	model.index--
+	if !model.toggleFoldedGroup() || len(model.items) != 2 || model.index != 0 {
+		t.Fatal("could not collapse the group from a prefetched child")
+	}
+}
+
 func TestFoldedGroupKeyIgnoresVolatileRequestSegment(t *testing.T) {
 	first := stableFoldedGroupKey("0_1783736483078040247_1783736159954_4")
 	refreshed := stableFoldedGroupKey("0_1783736484122108502_1783736159954_4")

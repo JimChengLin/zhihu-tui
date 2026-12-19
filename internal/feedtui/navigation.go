@@ -3,6 +3,7 @@ package feedtui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -179,30 +180,38 @@ func detachFoldedGroup(item feedItem) feedItem {
 	return item
 }
 
-func appendOrMergeFeedGroup(items []feedItem, item feedItem) []feedItem {
-	return insertOrMergeFeedGroup(items, item, len(items))
-}
-
-func insertOrMergeFeedGroup(items []feedItem, item feedItem, index int) []feedItem {
-	if len(item.foldedItems) == 0 {
-		return insertFeedItem(items, item, index)
-	}
-	for index := range items {
-		if items[index].key != item.key || len(items[index].foldedItems) == 0 {
-			continue
+func (model *app) appendOrMergeFeedGroup(item feedItem) {
+	if len(item.foldedItems) > 0 {
+		for index := range model.items {
+			if model.items[index].key == item.key && len(model.items[index].foldedItems) > 0 {
+				model.extendFoldedGroup(index, item.foldedItems)
+				return
+			}
 		}
-		items[index].foldedItems = append(items[index].foldedItems, item.foldedItems...)
-		return items
 	}
-	return insertFeedItem(items, item, index)
+	model.items = append(model.items, item)
 }
 
-func insertFeedItem(items []feedItem, item feedItem, index int) []feedItem {
-	index = minInt(maxInt(0, index), len(items))
-	items = append(items, feedItem{})
-	copy(items[index+1:], items[index:])
-	items[index] = item
-	return items
+func (model *app) extendFoldedGroup(index int, children []feedItem) {
+	group := &model.items[index]
+	group.foldedItems = append(group.foldedItems, children...)
+	if !group.groupOpen {
+		return
+	}
+	end := model.foldedGroupEnd(index)
+	model.items = slices.Insert(model.items, end, children...)
+	if model.index >= end {
+		model.index += len(children)
+		model.sidebarStart += len(children)
+	}
+}
+
+func (model *app) foldedGroupEnd(index int) int {
+	end := index + 1
+	for end < len(model.items) && model.items[end].foldedParent == model.items[index].key {
+		end++
+	}
+	return end
 }
 
 func (model *app) toggleFoldedGroup() bool {
@@ -229,10 +238,7 @@ func (model *app) toggleFoldedGroup() bool {
 	model.scroll = 0
 	model.index = groupIndex
 	if group.groupOpen {
-		end := groupIndex + 1
-		for end < len(model.items) && model.items[end].foldedParent == group.key {
-			end++
-		}
+		end := model.foldedGroupEnd(groupIndex)
 		model.items = append(model.items[:groupIndex+1], model.items[end:]...)
 		model.items[groupIndex].groupOpen = false
 		model.setMessage(fmt.Sprintf("已收起 %d 条动态", len(group.foldedItems)), 2*time.Second)
@@ -251,9 +257,7 @@ func (model *app) toggleFoldedGroup() bool {
 		children = append(children, child)
 	}
 	model.items[groupIndex].groupOpen = true
-	tail := append([]feedItem(nil), model.items[groupIndex+1:]...)
-	model.items = append(model.items[:groupIndex+1], children...)
-	model.items = append(model.items, tail...)
+	model.items = slices.Insert(model.items, groupIndex+1, children...)
 	model.setMessage(fmt.Sprintf("已展开 %d 条动态", len(children)), 2*time.Second)
 	return true
 }

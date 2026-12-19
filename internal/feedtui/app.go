@@ -405,7 +405,7 @@ func (model *app) applyFetch(result fetchResult) {
 				if !kept {
 					continue
 				}
-				model.items = appendOrMergeFeedGroup(model.items, item)
+				model.appendOrMergeFeedGroup(item)
 				added += leafCount
 			}
 		}
@@ -420,7 +420,7 @@ func (model *app) applyFetch(result fetchResult) {
 			if !kept {
 				continue
 			}
-			model.items = appendOrMergeFeedGroup(model.items, item)
+			model.appendOrMergeFeedGroup(item)
 			added += leafCount
 		}
 	}
