@@ -155,4 +155,4 @@ internal/feedtui/   关注流 TUI
 
 ## License
 
-本项目基于 [Apache License 2.0](LICENSE) 发布。
+本项目的原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。第三方内容保留原许可，详见 [NOTICE](NOTICE)。
