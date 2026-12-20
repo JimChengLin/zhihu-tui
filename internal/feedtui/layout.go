@@ -890,21 +890,28 @@ func commentLineIDs(lines []styledLine) []string {
 }
 
 func foldedGroupTitle(group feedItem) string {
-	arrow := "▸"
+	arrow, state := "▸", "被收起"
 	if group.groupOpen {
-		arrow = "▾"
+		arrow, state = "▾", "已展开"
 	}
-	title := fmt.Sprintf("%s %d 条动态", arrow, len(group.foldedItems))
-	actor, _ := splitFeedAction(group.foldedItems[0].action)
+	actorLabel := ""
+	if actor := foldedGroupActor(group.foldedItems); actor != "" {
+		actorLabel = " " + actor + " 的"
+	}
+	return fmt.Sprintf("%s 还有 %d 个%s动态%s", arrow, len(group.foldedItems), actorLabel, state)
+}
+
+func foldedGroupActor(children []feedItem) string {
+	actor, _ := splitFeedAction(children[0].action)
 	if actor == "" {
-		return title
+		return ""
 	}
-	for _, child := range group.foldedItems[1:] {
+	for _, child := range children[1:] {
 		if name, _ := splitFeedAction(child.action); name != actor {
-			return title
+			return ""
 		}
 	}
-	return title + " · " + actor
+	return actor
 }
 
 func layoutFoldedGroupPreview(children []feedItem, width int) []styledLine {
