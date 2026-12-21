@@ -158,7 +158,7 @@ func TestReenterCommentsCollapsesCachedRepliesBeforeRefreshCompletes(t *testing.
 		if strings.Contains(view, "新子回复") || !strings.Contains(view, "▸") {
 			t.Fatalf("refreshed replies were not collapsed: %s", view)
 		}
-		if model.startCommentChildFetch(ctx, stateKey, "100") {
+		if model.startCommentChildFetch(ctx, stateKey, &state.items[0]) {
 			t.Fatal("refresh started loading collapsed replies")
 		}
 	}
@@ -404,20 +404,19 @@ func TestCommentResponseUpdatesTotalIncludingZeroAndFoldedCopies(t *testing.T) {
 func TestCommentRefreshAllowsCompletedChildrenToBeFetchedAgain(t *testing.T) {
 	const stateKey = "pin:42"
 	state := &commentState{
-		items: []feedComment{{id: "100", content: "旧根评论", childComments: 1,
+		items: []feedComment{{id: "100", content: "旧根评论", childComments: 1, replyState: repliesComplete,
 			children: []feedComment{{id: "101", content: "旧子回复"}}}},
 		expandedChildren: map[string]bool{"100": true},
 		loaded:           true,
 		generation:       1,
 	}
 	model := &app{
-		source:               &commentTestSource{},
-		items:                []feedItem{{key: stateKey, id: "42", kind: "pin"}},
-		comments:             map[string]*commentState{stateKey: state},
-		commentMode:          true,
-		pageAnchorVisible:    true,
-		metrics:              layoutMetrics{commentIDs: []string{"100"}},
-		commentChildComplete: map[string]struct{}{commentChildKey(stateKey, "100"): {}},
+		source:            &commentTestSource{},
+		items:             []feedItem{{key: stateKey, id: "42", kind: "pin"}},
+		comments:          map[string]*commentState{stateKey: state},
+		commentMode:       true,
+		pageAnchorVisible: true,
+		metrics:           layoutMetrics{commentIDs: []string{"100"}},
 	}
 	response := refreshCommentResponse("100")
 	response["data"].([]any)[0].(map[string]any)["child_comment_count"] = 1
@@ -425,10 +424,10 @@ func TestCommentRefreshAllowsCompletedChildrenToBeFetchedAgain(t *testing.T) {
 	if state.generation != 2 {
 		t.Fatalf("refresh generation=%d, want 2", state.generation)
 	}
-	if _, complete := model.commentChildComplete[commentChildKey(stateKey, "100")]; complete {
+	if state.items[0].replyState != repliesIdle {
 		t.Fatal("refresh retained completed child-fetch cache")
 	}
-	if model.startCommentChildFetch(context.Background(), stateKey, "100") {
+	if model.startCommentChildFetch(t.Context(), stateKey, &state.items[0]) {
 		t.Fatal("refreshed replies loaded before expansion")
 	}
 	model.handleKey(context.Background(), "e")
@@ -450,30 +449,23 @@ func TestOldCommentChildResultCannotOverwriteRefreshedChildren(t *testing.T) {
 		loaded:     true,
 		generation: 2,
 	}
-	key := commentChildKey(stateKey, "100")
-	model := &app{
-		comments:             map[string]*commentState{stateKey: state},
-		commentChildPending:  map[string]struct{}{key: {}},
-		commentChildComplete: map[string]struct{}{},
-	}
+	model := &app{comments: map[string]*commentState{stateKey: state}}
 	model.applyCommentChildFetch(commentChildFetchResult{
 		stateKey:   stateKey,
-		rootIDs:    []string{"100"},
+		rootID:     "100",
 		generation: 1,
-		children:   map[string][]feedComment{"100": {{id: "101", content: "旧子回复"}}},
+		children:   []feedComment{{id: "101", content: "旧子回复"}},
+		ok:         true,
 	})
 	if len(state.items[0].children) != 1 || state.items[0].children[0].id != "102" {
 		t.Fatalf("old child result overwrote refreshed children: %#v", state.items[0])
 	}
-	if _, pending := model.commentChildPending[key]; pending {
-		t.Fatal("old child result left request pending")
-	}
-	if _, complete := model.commentChildComplete[key]; complete {
-		t.Fatal("old child result marked current generation complete")
+	if state.items[0].replyState != repliesIdle {
+		t.Fatal("old child result changed the current reply state")
 	}
 }
 
-func TestStaleChildResultLeavesMissingChildrenAvailableForRetry(t *testing.T) {
+func TestStaleChildResultDoesNotInterruptNewRequest(t *testing.T) {
 	const stateKey = "pin:42"
 	state := &commentState{
 		items:            []feedComment{{id: "100", content: "新根评论", childComments: 1}},
@@ -481,18 +473,15 @@ func TestStaleChildResultLeavesMissingChildrenAvailableForRetry(t *testing.T) {
 		loaded:           true,
 		generation:       2,
 	}
-	key := commentChildKey(stateKey, "100")
 	model := &app{
-		source:               &commentTestSource{},
-		comments:             map[string]*commentState{stateKey: state},
-		commentChildPending:  map[string]struct{}{key: {}},
-		commentChildComplete: map[string]struct{}{},
+		source:   &commentTestSource{},
+		comments: map[string]*commentState{stateKey: state},
 	}
-	model.applyCommentChildFetch(commentChildFetchResult{
-		stateKey: stateKey, rootIDs: []string{"100"}, generation: 1,
-		children: map[string][]feedComment{"100": {{id: "101", content: "旧子回复"}}},
-	})
-	model.startCommentChildFetch(context.Background(), stateKey, "100")
+	model.startCommentChildFetch(t.Context(), stateKey, &state.items[0])
+	model.applyCommentChildFetch(commentChildFetchResult{stateKey: stateKey, rootID: "100", generation: 1})
+	if state.items[0].replyState != repliesLoading {
+		t.Fatal("old error interrupted the current request")
+	}
 	result := waitForRefreshChildFetch(t, model.commentChildFetches)
 	if result.generation != state.generation {
 		t.Fatalf("retried child request generation=%d, want %d", result.generation, state.generation)
@@ -510,21 +499,16 @@ func TestStaleChildResultDoesNotReloadCollapsedReplies(t *testing.T) {
 		loaded:     true,
 		generation: 2,
 	}
-	key := commentChildKey(stateKey, "100")
-	model := &app{
-		comments:             map[string]*commentState{stateKey: state},
-		commentChildPending:  map[string]struct{}{key: {}},
-		commentChildComplete: map[string]struct{}{},
-	}
+	model := &app{comments: map[string]*commentState{stateKey: state}}
 	model.applyCommentChildFetch(commentChildFetchResult{
-		stateKey: stateKey, rootIDs: []string{"100"}, generation: 1,
-		children: map[string][]feedComment{"100": {{id: "101", content: "旧子回复"}}},
+		stateKey: stateKey, rootID: "100", generation: 1,
+		children: []feedComment{{id: "101", content: "旧子回复"}}, ok: true,
 	})
-	if model.startCommentChildFetch(context.Background(), stateKey, "100") {
+	if model.startCommentChildFetch(t.Context(), stateKey, &state.items[0]) {
 		t.Fatal("stale result restarted loading collapsed replies")
 	}
-	if len(state.items[0].children) != 0 || len(model.commentChildPending) != 0 || len(model.commentChildComplete) != 0 {
-		t.Fatalf("stale result changed refreshed replies: state=%#v pending=%v complete=%v", state, model.commentChildPending, model.commentChildComplete)
+	if len(state.items[0].children) != 0 || state.items[0].replyState != repliesIdle {
+		t.Fatalf("stale result changed refreshed replies: state=%#v", state)
 	}
 }
 

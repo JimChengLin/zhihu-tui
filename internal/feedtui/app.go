@@ -94,8 +94,6 @@ type app struct {
 	commentRelations       map[string]commentRelation
 	commentRelationPending map[string]struct{}
 	commentRelationFetches chan commentRelationFetchResult
-	commentChildComplete   map[string]struct{}
-	commentChildPending    map[string]struct{}
 	commentChildFetches    chan commentChildFetchResult
 	composing              bool
 	composeInput           string
@@ -192,8 +190,6 @@ func Run(ctx context.Context, source feedSource, in, out *os.File) (runErr error
 		commentRelations:       map[string]commentRelation{},
 		commentRelationPending: map[string]struct{}{},
 		commentRelationFetches: make(chan commentRelationFetchResult, 4),
-		commentChildComplete:   map[string]struct{}{},
-		commentChildPending:    map[string]struct{}{},
 		commentChildFetches:    make(chan commentChildFetchResult, 4),
 		commentPosts:           make(chan commentPostResult, 1),
 		voteResults:            make(chan voteResult, 1),
@@ -269,11 +265,6 @@ func Run(ctx context.Context, source feedSource, in, out *os.File) (runErr error
 			}
 		case fetched := <-model.commentChildFetches:
 			model.applyCommentChildFetch(fetched)
-			if state := model.comments[fetched.stateKey]; state != nil && fetched.generation != state.generation {
-				for _, rootID := range fetched.rootIDs {
-					model.startCommentChildFetch(ctx, fetched.stateKey, rootID)
-				}
-			}
 			model.startCommentRelationshipFetch(ctx, fetched.stateKey)
 			if err := model.render(out); err != nil {
 				return err

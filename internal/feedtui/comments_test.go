@@ -211,7 +211,7 @@ func TestToggleCommentsLoadsAndReturnsToBody(t *testing.T) {
 			key:          "answer:42",
 			id:           "42",
 			kind:         "answer",
-			commentCount: 12,
+			commentCount: 3,
 		}},
 		scroll:         5,
 		comments:       map[string]*commentState{},
@@ -251,7 +251,7 @@ func TestToggleCommentsLoadsAndReturnsToBody(t *testing.T) {
 	if collapsed := joinedBodyLines(view, 80); !strings.Contains(collapsed, "   ▸ 2 条回复") {
 		t.Fatalf("collapsed root is missing disclosure tree node:\n%s", collapsed)
 	}
-	if len(state.items[0].children) != 0 || model.startCommentChildFetch(context.Background(), "answer:42", "100") {
+	if len(state.items[0].children) != 0 || model.startCommentChildFetch(t.Context(), "answer:42", &state.items[0]) {
 		t.Fatal("collapsed root loaded child comments")
 	}
 	model.pageAnchorVisible = true
@@ -265,12 +265,12 @@ func TestToggleCommentsLoadsAndReturnsToBody(t *testing.T) {
 		laidOut.WriteString(line.middle)
 		laidOut.WriteByte('\n')
 	}
-	for _, want := range []string{"   ▾ 2 条回复", "   ├─ Bob（互相关注）", "   │  子评论", "   └─ 还有 1 条子回复未返回"} {
+	for _, want := range []string{"   ▾ 2 条回复", "   ├─ Bob（互相关注）", "   │  子评论", "   └─ 有 1 条回复未能加载"} {
 		if !strings.Contains(laidOut.String(), want) {
 			t.Fatalf("laid out comment tree does not contain %q:\n%s", want, laidOut.String())
 		}
 	}
-	if !strings.Contains(label, "共 12 条") || !strings.Contains(label, "已加载 2 条") {
+	if label != "评论区 · 共 3 条" {
 		t.Fatalf("comment label=%q", label)
 	}
 
@@ -432,17 +432,17 @@ func TestExpandCommentLoadsOnlyFocusedReplies(t *testing.T) {
 				metrics:           layoutMetrics{commentIDs: []string{"100", "100", "200", "300"}},
 			}
 			model.handleKey(ctx, test.key)
-			if !state.expandedChildren["100"] || state.expandedChildren["300"] || model.message != "正在加载回复" {
-				t.Fatalf("focused replies did not expand and load: expansion=%v message=%q", state.expandedChildren, model.message)
+			if !state.expandedChildren["100"] || state.expandedChildren["300"] || state.items[0].replyState != repliesLoading {
+				t.Fatalf("focused replies did not expand and load: expansion=%v state=%v", state.expandedChildren, state.items[0].replyState)
 			}
 			model.handleKey(ctx, test.key)
 			model.handleKey(ctx, test.key)
-			if len(model.commentChildPending) != 1 {
-				t.Fatalf("expansion requested other roots: %#v", model.commentChildPending)
+			if state.items[1].replyState != repliesIdle || state.items[2].replyState != repliesIdle {
+				t.Fatalf("expansion requested other roots: %#v", state.items)
 			}
 			result := waitForRefreshChildFetch(t, model.commentChildFetches)
-			if len(result.rootIDs) != 1 || result.rootIDs[0] != "100" {
-				t.Fatalf("child lookup fetched other roots: %#v", result.rootIDs)
+			if result.rootID != "100" {
+				t.Fatalf("child lookup fetched other root: %s", result.rootID)
 			}
 			if rootID := <-source.childCalls; rootID != "100" {
 				t.Fatalf("child request root=%q, want 100", rootID)
@@ -450,8 +450,8 @@ func TestExpandCommentLoadsOnlyFocusedReplies(t *testing.T) {
 			model.applyCommentChildFetch(result)
 			model.handleKey(ctx, test.key)
 			model.handleKey(ctx, test.key)
-			if len(model.commentChildPending) != 0 || len(state.items[0].children) != 1 {
-				t.Fatalf("reopening replies did not reuse fetched children: pending=%v root=%#v", model.commentChildPending, state.items[0])
+			if state.items[0].replyState != repliesComplete || len(state.items[0].children) != 1 {
+				t.Fatalf("reopening replies did not reuse fetched children: root=%#v", state.items[0])
 			}
 			select {
 			case rootID := <-source.childCalls:
@@ -745,15 +745,20 @@ func TestCommentChildrenLoadOutsidePaginationPath(t *testing.T) {
 			},
 		},
 	}
-	model.startCommentChildFetch(context.Background(), "answer:42", "100")
+	state := model.comments["answer:42"]
+	model.startCommentChildFetch(t.Context(), "answer:42", &state.items[0])
 	select {
 	case <-source.started:
 	case <-time.After(time.Second):
 		t.Fatal("child comment lookup did not start")
 	}
-	state := model.comments["answer:42"]
 	if state.loading || state.items[0].content != "根评论" {
 		t.Fatalf("child comment lookup blocked comments: %#v", state)
+	}
+	item := feedItem{commentCount: 2}
+	view, label := formatCommentView(item, state, 0, 80)
+	if label != "评论区 · 共 2 条" || !strings.Contains(view, "正在加载回复") || strings.Contains(view, "未能加载") || strings.Contains(view, "未返回") {
+		t.Fatalf("in-flight request reported missing replies: label=%q view=%q", label, view)
 	}
 	close(source.release)
 	select {
@@ -768,11 +773,52 @@ func TestCommentChildrenLoadOutsidePaginationPath(t *testing.T) {
 	if !state.items[0].children[0].isFollowing {
 		t.Fatal("child comment lost the cached relationship")
 	}
+	view, label = formatCommentView(item, state, 0, 80)
+	if label != "评论区 · 共 2 条" || strings.Contains(view, "加载") {
+		t.Fatalf("finished request retained loading status: label=%q view=%q", label, view)
+	}
+}
+
+func TestFailedRepliesCanBeRetriedByReopening(t *testing.T) {
+	const key = "answer:42"
+	state := &commentState{
+		items:            []feedComment{{id: "100", content: "根评论", childComments: 1, replyState: repliesLoading}},
+		expandedChildren: map[string]bool{"100": true},
+		loaded:           true,
+		end:              true,
+	}
+	model := &app{
+		source:            &commentTestSource{},
+		items:             []feedItem{{key: key, commentCount: 2}},
+		comments:          map[string]*commentState{key: state},
+		commentMode:       true,
+		pageAnchorVisible: true,
+		metrics:           layoutMetrics{commentIDs: []string{"100"}},
+	}
+	model.applyCommentChildFetch(commentChildFetchResult{stateKey: key, rootID: "100"})
+	view, label := formatCommentView(model.items[0], state, 0, 80)
+	if label != "评论区 · 共 2 条" || !strings.Contains(view, "回复加载失败，收起后重新展开可重试") {
+		t.Fatalf("reply error not shown locally: label=%q view=%q", label, view)
+	}
+	model.handleKey(t.Context(), "e")
+	model.handleKey(t.Context(), "e")
+	view, _ = formatCommentView(model.items[0], state, 0, 80)
+	if strings.Contains(view, "失败") || !strings.Contains(view, "正在加载回复") {
+		t.Fatalf("retry retained the old reply error: %q", view)
+	}
+	model.applyCommentChildFetch(waitForRefreshChildFetch(t, model.commentChildFetches))
+	view, _ = formatCommentView(model.items[0], state, 0, 80)
+	if !strings.Contains(view, "子评论") || strings.Contains(view, "加载") {
+		t.Fatalf("retry did not restore replies: %q", view)
+	}
 }
 
 func TestCommentChildrenFollowOpaqueCursor(t *testing.T) {
 	source := &commentChildPagingSource{cursors: make(chan string, 2)}
-	children := fetchCommentChildren(context.Background(), source, []string{"100"})["100"]
+	children, ok := fetchAllCommentChildren(context.Background(), source, "100")
+	if !ok {
+		t.Fatal("child comment request failed")
+	}
 	waitForCommentCursor(t, source.cursors, "")
 	waitForCommentCursor(t, source.cursors, testCommentCursor)
 	if len(children) != 2 || children[0].id != "101" || children[1].id != "102" {
@@ -1010,14 +1056,18 @@ func requireBlankRowsBetweenText(t *testing.T, lines []styledLine, before, after
 	}
 }
 
-func TestCommentLabelDistinguishesRootEndFromPendingReplies(t *testing.T) {
+func TestCommentLabelOmitsUnrequestedReplies(t *testing.T) {
 	state := &commentState{
-		items:  []feedComment{{id: "100", author: "A", content: "根评论", childComments: 2}},
+		items:  make([]feedComment, 20),
 		loaded: true,
 		end:    true,
 	}
-	_, label := formatCommentView(feedItem{commentCount: 3}, state, 0, 80)
-	if !strings.Contains(label, "已加载 1 条 · 2 条子回复未返回") || strings.Contains(label, "已到底") {
+	state.items[0] = feedComment{
+		id: "100", content: "根评论", childComments: 14,
+		children: []feedComment{{id: "101", content: "预览一"}, {id: "102", content: "预览二"}},
+	}
+	_, label := formatCommentView(feedItem{commentCount: 34}, state, 0, 80)
+	if label != "评论区 · 共 34 条" {
 		t.Fatalf("comment label=%q", label)
 	}
 }
@@ -1037,12 +1087,12 @@ func TestCommentLabelExplainsWhereToRetryFailedPage(t *testing.T) {
 
 func TestCommentLabelReportsCountMismatchAtRootEnd(t *testing.T) {
 	state := &commentState{
-		items:  []feedComment{{id: "100", author: "A", content: "可见评论"}},
+		items:  []feedComment{{id: "100", author: "A", content: "可见评论", childComments: 2}},
 		loaded: true,
 		end:    true,
 	}
-	_, label := formatCommentView(feedItem{commentCount: 2}, state, 0, 80)
-	if !strings.Contains(label, "分页已结束，统计数多 1 条") || strings.Contains(label, "可见评论已全部加载") {
+	_, label := formatCommentView(feedItem{commentCount: 4}, state, 0, 80)
+	if label != "评论区 · 共 4 条 · 有 1 条评论未能加载" {
 		t.Fatalf("comment label=%q", label)
 	}
 }
@@ -1054,7 +1104,7 @@ func TestCommentLabelOmitsRedundantFullyLoadedStatus(t *testing.T) {
 		end:    true,
 	}
 	_, label := formatCommentView(feedItem{commentCount: 1}, state, 0, 80)
-	if label != "评论区 · 共 1 条 · 已加载 1 条" {
+	if label != "评论区 · 共 1 条" {
 		t.Fatalf("comment label=%q", label)
 	}
 }

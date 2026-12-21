@@ -12,7 +12,6 @@ import (
 
 const commentPageSize = 20
 const commentRelationshipWorkers = 4
-const commentChildWorkers = 4
 const maxCommentTreeDepth = 6
 const commentIndentWidth = 3
 const commentStartMarker = "\ue000comment-start:"
@@ -20,6 +19,15 @@ const commentMarkerEnd = "\ue001"
 const commentTreeMarker = "\ue002comment-tree:"
 
 var commentPageTimeout = 10 * time.Second
+
+type replyLoadState uint8
+
+const (
+	repliesIdle replyLoadState = iota
+	repliesLoading
+	repliesComplete
+	repliesFailed
+)
 
 type feedComment struct {
 	id            string
@@ -33,6 +41,7 @@ type feedComment struct {
 	isFollowed    bool
 	voteCount     int
 	voted         bool
+	replyState    replyLoadState
 	childComments int
 	createdAt     int64
 	children      []feedComment
@@ -145,11 +154,6 @@ func formatCommentView(item feedItem, state *commentState, spinner, width int) (
 	if state.err != nil && len(state.items) == 0 {
 		return "评论加载失败：" + state.err.Error() + "\n\n按 c 返回正文，再按 c 重试。", label
 	}
-	if len(state.items) == 0 {
-		return "", label
-	}
-	loadedComments := countLoadedComments(state.items)
-	label += fmt.Sprintf(" · 已加载 %d 条", loadedComments)
 	if state.loading {
 		status := "正在加载更多"
 		if state.refreshing {
@@ -157,16 +161,13 @@ func formatCommentView(item feedItem, state *commentState, spinner, width int) (
 		}
 		label += " · " + spinnerFrames[spinner%len(spinnerFrames)] + " " + status
 	} else if state.err != nil {
-		label += " · 刷新评论失败，按 c 返回后再进入重试"
+		label += fmt.Sprintf(" · 已加载 %d 条 · 刷新评论失败，按 c 返回后再进入重试", countLoadedComments(state.items))
 	} else if state.moreErr != nil {
-		label += " · 加载更多失败，滚至评论区底部后按 space 重试"
-	} else if state.end {
-		pendingReplies := countPendingReplies(state.items)
-		switch {
-		case pendingReplies > 0:
-			label += fmt.Sprintf(" · %d 条子回复未返回", pendingReplies)
-		case item.commentCount > loadedComments:
-			label += fmt.Sprintf(" · 分页已结束，统计数多 %d 条", item.commentCount-loadedComments)
+		label += fmt.Sprintf(" · 已加载 %d 条 · 加载更多失败，滚至评论区底部后按 space 重试", countLoadedComments(state.items))
+	} else if state.end && item.commentCount > 0 {
+		// 一级评论的回复数包含尚未展开的回复，不能把它们算作分页缺失。
+		if missing := item.commentCount - countKnownComments(state.items); missing > 0 {
+			label += fmt.Sprintf(" · 有 %d 条评论未能加载", missing)
 		}
 	}
 	var builder strings.Builder
@@ -189,18 +190,32 @@ func formatCommentView(item feedItem, state *commentState, spinner, width int) (
 		if !expanded {
 			continue
 		}
-		remaining := comment.childComments - countLoadedComments(comment.children)
+		notice := comment.replyNotice()
 		if len(comment.children) > 0 {
 			writeCommentTreeGap(&builder, "   │  ")
 		}
-		formatCommentTree(&builder, comment.children, "   ", remaining > 0, item.authorToken, 1, commentTreeDepthLimit(width))
-		if remaining > 0 {
+		formatCommentTree(&builder, comment.children, "   ", notice != "", item.authorToken, 1, commentTreeDepthLimit(width))
+		if notice != "" {
 			builder.WriteString("\n")
 			writeCommentMarker(&builder, comment.id)
-			writeCommentTreeLine(&builder, "   └─ ", fmt.Sprintf("还有 %d 条子回复未返回", remaining))
+			writeCommentTreeLine(&builder, "   └─ ", notice)
 		}
 	}
 	return builder.String(), label
+}
+
+func (comment feedComment) replyNotice() string {
+	switch comment.replyState {
+	case repliesLoading:
+		return "正在加载回复…"
+	case repliesFailed:
+		return "回复加载失败，收起后重新展开可重试"
+	case repliesComplete:
+		if remaining := comment.childComments - countLoadedComments(comment.children); remaining > 0 {
+			return fmt.Sprintf("有 %d 条回复未能加载", remaining)
+		}
+	}
+	return ""
 }
 
 func writeCommentRootGap(builder *strings.Builder) {
@@ -307,13 +322,10 @@ func countLoadedComments(comments []feedComment) int {
 	return count
 }
 
-func countPendingReplies(comments []feedComment) int {
-	count := 0
-	for _, comment := range comments {
-		loaded := countLoadedComments(comment.children)
-		if comment.childComments > loaded {
-			count += comment.childComments - loaded
-		}
+func countKnownComments(roots []feedComment) int {
+	count := len(roots)
+	for _, root := range roots {
+		count += max(root.childComments, countLoadedComments(root.children))
 	}
 	return count
 }
@@ -523,43 +535,9 @@ func applyCommentRelations(comments []feedComment, relations map[string]commentR
 type commentChildFetchResult struct {
 	stateKey   string
 	generation int
-	rootIDs    []string
-	children   map[string][]feedComment
-}
-
-func fetchCommentChildren(ctx context.Context, source commentChildSource, rootIDs []string) map[string][]feedComment {
-	jobs := make(chan string, len(rootIDs))
-	type result struct {
-		rootID   string
-		children []feedComment
-		ok       bool
-	}
-	results := make(chan result, len(rootIDs))
-	for _, rootID := range rootIDs {
-		jobs <- rootID
-	}
-	close(jobs)
-	workers := minInt(commentChildWorkers, len(rootIDs))
-	for range workers {
-		go func() {
-			for rootID := range jobs {
-				comments, ok := fetchAllCommentChildren(ctx, source, rootID)
-				results <- result{
-					rootID:   rootID,
-					children: comments,
-					ok:       ok,
-				}
-			}
-		}()
-	}
-	children := make(map[string][]feedComment, len(rootIDs))
-	for range rootIDs {
-		fetched := <-results
-		if fetched.ok {
-			children[fetched.rootID] = fetched.children
-		}
-	}
-	return children
+	rootID     string
+	children   []feedComment
+	ok         bool
 }
 
 func fetchAllCommentChildren(ctx context.Context, source commentChildSource, rootID string) ([]feedComment, bool) {

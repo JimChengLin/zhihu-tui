@@ -109,9 +109,6 @@ func (model *app) applyCommentFetch(result commentFetchResult) {
 		state.items = appendUniqueComments(state.items, page)
 	} else {
 		state.generation++
-		for _, root := range state.items {
-			delete(model.commentChildComplete, commentChildKey(result.key, root.id))
-		}
 		state.items = page
 		state.expandedChildren = nil
 	}
@@ -204,73 +201,50 @@ func (model *app) currentCommentsLoading() bool {
 	return model.commentMode && state != nil && state.loading
 }
 
-func commentChildKey(stateKey, rootID string) string {
-	return stateKey + "\x00" + rootID
-}
-
-func (model *app) startCommentChildFetch(ctx context.Context, stateKey, rootID string) bool {
+func (model *app) startCommentChildFetch(ctx context.Context, stateKey string, root *feedComment) bool {
 	state := model.comments[stateKey]
-	if state == nil || rootID == "" || !state.expandedChildren[rootID] {
+	if root.id == "" || !state.expandedChildren[root.id] {
 		return false
 	}
-	for _, root := range state.items {
-		if root.id != rootID {
-			continue
-		}
-		if root.childComments <= countLoadedComments(root.children) {
-			return false
-		}
-		key := commentChildKey(stateKey, root.id)
-		if _, complete := model.commentChildComplete[key]; complete {
-			return false
-		}
-		if _, pending := model.commentChildPending[key]; pending {
-			return true
-		}
-		if model.commentChildComplete == nil {
-			model.commentChildComplete = map[string]struct{}{}
-		}
-		if model.commentChildPending == nil {
-			model.commentChildPending = map[string]struct{}{}
-		}
-		if model.commentChildFetches == nil {
-			model.commentChildFetches = make(chan commentChildFetchResult, 1)
-		}
-		model.commentChildPending[key] = struct{}{}
-		generation := state.generation
-		go func() {
-			rootIDs := []string{rootID}
-			children := fetchCommentChildren(ctx, model.source, rootIDs)
-			select {
-			case model.commentChildFetches <- commentChildFetchResult{stateKey: stateKey, generation: generation, rootIDs: rootIDs, children: children}:
-			case <-ctx.Done():
-			}
-		}()
+	if root.replyState == repliesLoading {
 		return true
 	}
-	return false
+	if root.replyState == repliesComplete || root.childComments <= countLoadedComments(root.children) {
+		return false
+	}
+	if model.commentChildFetches == nil {
+		model.commentChildFetches = make(chan commentChildFetchResult, 1)
+	}
+	root.replyState = repliesLoading
+	result := commentChildFetchResult{stateKey: stateKey, generation: state.generation, rootID: root.id}
+	go func() {
+		result.children, result.ok = fetchAllCommentChildren(ctx, model.source, result.rootID)
+		select {
+		case model.commentChildFetches <- result:
+		case <-ctx.Done():
+		}
+	}()
+	return true
 }
 
 func (model *app) applyCommentChildFetch(result commentChildFetchResult) {
 	state := model.comments[result.stateKey]
-	for _, rootID := range result.rootIDs {
-		key := commentChildKey(result.stateKey, rootID)
-		delete(model.commentChildPending, key)
-		if state == nil || result.generation != state.generation {
+	if state == nil || result.generation != state.generation {
+		return
+	}
+	for index := range state.items {
+		root := &state.items[index]
+		if root.id != result.rootID {
 			continue
 		}
-		children, fetched := result.children[rootID]
-		if !fetched {
-			continue
+		if !result.ok {
+			root.replyState = repliesFailed
+			return
 		}
-		model.commentChildComplete[key] = struct{}{}
-		for index := range state.items {
-			if state.items[index].id == rootID {
-				applyCommentRelations(children, model.commentRelations)
-				state.items[index].children = children
-				break
-			}
-		}
+		applyCommentRelations(result.children, model.commentRelations)
+		root.children = result.children
+		root.replyState = repliesComplete
+		return
 	}
 }
 
@@ -316,11 +290,11 @@ func (model *app) toggleFocusedCommentChildren(ctx context.Context) {
 		return
 	}
 	state.expandedChildren[root.id] = true
-	if model.startCommentChildFetch(ctx, model.items[model.index].key, root.id) {
-		model.setMessage("正在加载回复", 2*time.Second)
+	if model.startCommentChildFetch(ctx, model.items[model.index].key, root) {
+		model.message = ""
 		return
 	}
-	model.setMessage(fmt.Sprintf("已展开 %d 条回复", len(root.children)), 2*time.Second)
+	model.setMessage(fmt.Sprintf("已展开 %d 条回复", countLoadedComments(root.children)), 2*time.Second)
 }
 
 func commentContainsID(comments []feedComment, commentID string) bool {

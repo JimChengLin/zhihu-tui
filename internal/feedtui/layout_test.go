@@ -272,7 +272,7 @@ func TestCommentHeaderOwnsCommentCount(t *testing.T) {
 	if strings.Contains(rendered, "评论 3") {
 		t.Fatalf("feed stats repeat comment count in comment mode: %q", rendered)
 	}
-	for _, want := range []string{"赞同 12  ·  收藏 2", "评论区 · 共 3 条 · 已加载 1 条"} {
+	for _, want := range []string{"赞同 12  ·  收藏 2", "评论区 · 共 3 条\n"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("comment header does not contain %q: %q", want, rendered)
 		}
